@@ -67,7 +67,6 @@ export default function App() {
   // Pan & Zoom state
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
   const activePointers = useRef<Map<number, { x: number; y: number }>>(new Map());
   const panStart = useRef({ x: 0, y: 0 });
   const pinchStart = useRef<{ dist: number; zoom: number } | null>(null);
@@ -279,7 +278,6 @@ export default function App() {
       return;
     }
     activePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    setIsDragging(true);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 
     if (activePointers.current.size === 1) {
@@ -317,9 +315,6 @@ export default function App() {
 
   function onPointerUp(e: React.PointerEvent<HTMLDivElement>) {
     activePointers.current.delete(e.pointerId);
-    if (activePointers.current.size === 0) {
-      setIsDragging(false);
-    }
     if (activePointers.current.size < 2) {
       pinchStart.current = null;
     }
@@ -530,9 +525,6 @@ export default function App() {
             style={{
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
               transformOrigin: '0 0',
-              transition: isDragging
-                ? 'none'
-                : 'transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)',
               position: 'absolute',
               top: 0,
               left: 0,
