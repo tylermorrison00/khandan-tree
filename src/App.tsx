@@ -558,6 +558,7 @@ export default function App() {
                   <path
                     key={`edge-${item.node.id}`}
                     className="tree-edge"
+                    pathLength={1}
                     d={d}
                     fill="none"
                     stroke="#94a3b8"
@@ -575,7 +576,7 @@ export default function App() {
               return (
                 <div
                   key={item.node.id}
-                  className="person-card"
+                  className={isRoot ? 'person-card root-card' : 'person-card'}
                   onClick={() => {
                     if (childCount > 0) toggleCollapse(item.node.id);
                   }}
