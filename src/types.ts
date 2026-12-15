@@ -1,6 +1,8 @@
 export interface PersonNode {
   id: string;
   name: string;
+  spouseId?: string;
+  spouseName?: string;
   children: PersonNode[];
 }
 

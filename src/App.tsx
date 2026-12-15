@@ -10,6 +10,8 @@ import {
   X,
   Check,
   GitBranch,
+  Heart,
+  Navigation,
 } from 'lucide-react';
 import { PersonNode } from './types';
 import {
@@ -17,8 +19,11 @@ import {
   addChildNode,
   countMembers,
   deleteNode,
+  findNodeInfo,
+  flattenNodes,
   layoutTree,
   renameNode,
+  setSpouseLink,
 } from './treeLayout';
 
 type ModalState =
@@ -26,7 +31,14 @@ type ModalState =
   | { type: 'login' }
   | { type: 'add'; parentId: string; parentName: string }
   | { type: 'edit'; nodeId: string; currentName: string }
-  | { type: 'delete'; nodeId: string; nodeName: string };
+  | { type: 'delete'; nodeId: string; nodeName: string }
+  | {
+      type: 'spouse';
+      nodeId: string;
+      nodeName: string;
+      currentSpouseId?: string;
+      currentSpouseName?: string;
+    };
 
 function collectParentIds(node: PersonNode): string[] {
   if (!node.children || node.children.length === 0) return [];
@@ -59,10 +71,14 @@ export default function App() {
 
   const [modal, setModal] = useState<ModalState>({ type: 'none' });
   const [inputVal, setInputVal] = useState('');
+  const [spouseSelectId, setSpouseSelectId] = useState('');
+  const [spouseCustomName, setSpouseCustomName] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [loginError, setLoginError] = useState('');
 
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
 
   // Pan & Zoom state
   const [zoom, setZoom] = useState(1);
@@ -90,7 +106,18 @@ export default function App() {
 
   const totalMembers = useMemo(() => (tree ? countMembers(tree) : 0), [tree]);
   const allParentIds = useMemo(() => (tree ? collectParentIds(tree) : []), [tree]);
+  const allFlatMembers = useMemo(() => (tree ? flattenNodes(tree) : []), [tree]);
   const isAllExpanded = collapsedIds.size === 0;
+
+  const selectedInfo = useMemo(() => {
+    if (!tree || !selectedId) return null;
+    return findNodeInfo(tree, selectedId);
+  }, [tree, selectedId]);
+
+  const spouseInfo = useMemo(() => {
+    if (!tree || !selectedInfo?.node.spouseId) return null;
+    return findNodeInfo(tree, selectedInfo.node.spouseId);
+  }, [tree, selectedInfo]);
 
   function clampPan(
     candidate: { x: number; y: number },
@@ -152,16 +179,53 @@ export default function App() {
     setPan({ x: nextX, y: nextY });
   }
 
+  function jumpToPerson(targetId: string) {
+    if (!tree || !containerRef.current) return;
+    const info = findNodeInfo(tree, targetId);
+    if (!info) return;
+
+    // Expand all ancestors of targetId so it's visible
+    const nextCollapsed = new Set(collapsedIds);
+    for (const ancId of info.ancestors) {
+      nextCollapsed.delete(ancId);
+    }
+    setCollapsedIds(nextCollapsed);
+
+    // Compute layout with expanded path and center on target node
+    const nextLayout = layoutTree(tree, nextCollapsed);
+    const pos = nextLayout.nodes.find((n) => n.node.id === targetId);
+    if (pos) {
+      const rect = containerRef.current.getBoundingClientRect();
+      const targetCenterX = (pos.x + pos.width / 2) * zoom;
+      const targetCenterY = (pos.y + NODE_HEIGHT / 2) * zoom;
+      setPan(
+        clampPan(
+          {
+            x: rect.width / 2 - targetCenterX,
+            y: rect.height / 2 - targetCenterY,
+          },
+          zoom,
+          nextLayout.width,
+          nextLayout.height
+        )
+      );
+    }
+
+    setSelectedId(targetId);
+    setHighlightId(targetId);
+    setTimeout(() => {
+      setHighlightId((cur) => (cur === targetId ? null : cur));
+    }, 2400);
+  }
+
   function handleToggleAll() {
     if (!tree) return;
     if (isAllExpanded) {
-      // Collapse all parents -> only root node visible
       const next = new Set(allParentIds);
       setCollapsedIds(next);
       const nextLayout = layoutTree(tree, next);
       fitToScreen(nextLayout.width, nextLayout.height);
     } else {
-      // Expand entire tree
       const next = new Set<string>();
       setCollapsedIds(next);
       const nextLayout = layoutTree(tree, next);
@@ -265,16 +329,30 @@ export default function App() {
     saveTree(updated);
   }
 
+  function handleSpouseSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tree || modal.type !== 'spouse') return;
+    const updated = setSpouseLink(
+      tree,
+      modal.nodeId,
+      spouseSelectId || undefined,
+      spouseCustomName || undefined
+    );
+    setModal({ type: 'none' });
+    saveTree(updated);
+  }
+
   function handleDeleteConfirm() {
     if (!tree || modal.type !== 'delete') return;
+    if (selectedId === modal.nodeId) setSelectedId(null);
     const updated = deleteNode(tree, modal.nodeId);
     setModal({ type: 'none' });
     saveTree(updated);
   }
 
-  // Pan & Pinch-Zoom handlers (supports mouse + mobile touch)
+  // Pan & Pinch-Zoom handlers
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
-    if ((e.target as HTMLElement).closest('button, input, .person-card')) {
+    if ((e.target as HTMLElement).closest('button, input, select, .person-card, .side-drawer')) {
       return;
     }
     activePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -412,7 +490,6 @@ export default function App() {
             </span>
           )}
 
-          {/* Expand All / Collapse to Main Toggle */}
           {tree && (
             <button
               onClick={handleToggleAll}
@@ -437,7 +514,6 @@ export default function App() {
             </button>
           )}
 
-          {/* Login / Logout */}
           {!isLoggedIn ? (
             <button
               onClick={() => {
@@ -563,31 +639,46 @@ export default function App() {
             {/* Person Cards */}
             {layout.nodes.map((item) => {
               const isRoot = item.node.id === tree?.id;
+              const isHighlighted = item.node.id === highlightId;
+              const isSelected = item.node.id === selectedId;
+              const hasSpouse = Boolean(item.node.spouseId || item.node.spouseName);
               const childCount = item.node.children?.length || 0;
+
+              let cardClass = 'person-card';
+              if (isRoot) cardClass += ' root-card';
+              if (isHighlighted) cardClass += ' highlight-card';
 
               return (
                 <div
                   key={item.node.id}
-                  className={isRoot ? 'person-card root-card' : 'person-card'}
-                  onClick={() => {
-                    if (childCount > 0) toggleCollapse(item.node.id);
-                  }}
+                  className={cardClass}
+                  onClick={() => setSelectedId(item.node.id)}
                   style={{
                     position: 'absolute',
                     left: item.x,
                     top: item.y,
                     width: item.width,
                     height: NODE_HEIGHT,
-                    backgroundColor: isRoot ? '#ecfdf5' : '#ffffff',
-                    border: isRoot ? '2px solid #059669' : '1.5px solid #cbd5e1',
+                    backgroundColor: isHighlighted
+                      ? '#fef3c7'
+                      : isRoot
+                        ? '#ecfdf5'
+                        : '#ffffff',
+                    border: isHighlighted
+                      ? '2.5px solid #d97706'
+                      : isSelected
+                        ? '2px solid #0284c7'
+                        : isRoot
+                          ? '2px solid #059669'
+                          : '1.5px solid #cbd5e1',
                     borderRadius: 12,
                     boxShadow: '0 4px 14px rgba(15, 23, 42, 0.06)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    padding: '0 12px',
+                    padding: '0 14px',
                     userSelect: 'none',
-                    cursor: childCount > 0 ? 'pointer' : 'default',
+                    cursor: 'pointer',
                   }}
                 >
                   <span
@@ -604,6 +695,29 @@ export default function App() {
                   >
                     {item.node.name}
                   </span>
+
+                  {/* Subtle Married Indicator */}
+                  {hasSpouse && (
+                    <span
+                      title="شادی شدہ"
+                      style={{
+                        position: 'absolute',
+                        top: -9,
+                        left: 10,
+                        width: 20,
+                        height: 20,
+                        borderRadius: 999,
+                        backgroundColor: '#fdf2f8',
+                        border: '1px solid #fbcfe8',
+                        color: '#db2777',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Heart size={11} fill="#db2777" />
+                    </span>
+                  )}
 
                   {/* Edit Mode Action Buttons */}
                   {isLoggedIn && (
@@ -711,6 +825,200 @@ export default function App() {
             })}
           </div>
         )}
+
+        {/* Side Details Drawer */}
+        {selectedInfo && (
+          <aside
+            className="side-drawer"
+            style={{
+              position: 'absolute',
+              top: 14,
+              right: 14,
+              width: 'min(320px, calc(100% - 28px))',
+              backgroundColor: 'rgba(255, 255, 255, 0.97)',
+              backdropFilter: 'blur(10px)',
+              borderRadius: 16,
+              border: '1px solid #e2e8f0',
+              boxShadow: '0 16px 36px rgba(15, 23, 42, 0.14)',
+              padding: 18,
+              zIndex: 30,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span
+                className="urdu-text"
+                style={{ fontSize: 12, fontWeight: 600, color: '#64748b' }}
+              >
+                تفصیلات
+              </span>
+              <button
+                onClick={() => setSelectedId(null)}
+                style={closeBtnStyle}
+                title="بند کریں"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <h2
+              className="urdu-text"
+              style={{
+                margin: '6px 0 12px',
+                fontSize: 22,
+                fontWeight: 700,
+                color: '#0f172a',
+              }}
+            >
+              {selectedInfo.node.name}
+            </h2>
+
+            {/* Parent Info */}
+            {selectedInfo.parent && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  backgroundColor: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  marginBottom: 10,
+                }}
+              >
+                <div className="urdu-text" style={{ fontSize: 12, color: '#64748b' }}>
+                  والد / والدہ
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginTop: 4,
+                  }}
+                >
+                  <button
+                    onClick={() => jumpToPerson(selectedInfo.parent!.id)}
+                    style={jumpBtnStyle}
+                    title="ٹری میں دیکھیں"
+                  >
+                    <Navigation size={13} />
+                    دیکھیں
+                  </button>
+                  <span className="urdu-text" style={{ fontSize: 16, fontWeight: 600 }}>
+                    {selectedInfo.parent.name}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Spouse / Shaadi Info */}
+            <div
+              style={{
+                padding: '12px',
+                borderRadius: 10,
+                backgroundColor: '#fdf2f8',
+                border: '1px solid #fbcfe8',
+                marginBottom: 12,
+              }}
+            >
+              <div
+                className="urdu-text"
+                style={{
+                  fontSize: 12,
+                  color: '#be185d',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'flex-end',
+                  gap: 5,
+                  fontWeight: 600,
+                }}
+              >
+                <span>شریکِ حیات (شادی)</span>
+                <Heart size={13} fill="#be185d" />
+              </div>
+
+              {spouseInfo ? (
+                <div style={{ marginTop: 8 }}>
+                  <div className="urdu-text" style={{ fontSize: 17, fontWeight: 700, color: '#831843' }}>
+                    {spouseInfo.node.name}
+                  </div>
+                  {spouseInfo.parent && (
+                    <div className="urdu-text" style={{ fontSize: 13, color: '#9d174d', marginTop: 2 }}>
+                      والد/والدہ: <strong>{spouseInfo.parent.name}</strong>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: 6, marginTop: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                    <button
+                      onClick={() => jumpToPerson(spouseInfo.node.id)}
+                      className="urdu-text"
+                      style={{
+                        ...jumpBtnStyle,
+                        backgroundColor: '#db2777',
+                        color: '#fff',
+                        borderColor: '#db2777',
+                      }}
+                    >
+                      <Navigation size={12} />
+                      {spouseInfo.node.name} کو دیکھیں
+                    </button>
+                    {spouseInfo.parent && (
+                      <button
+                        onClick={() => jumpToPerson(spouseInfo.parent!.id)}
+                        className="urdu-text"
+                        style={jumpBtnStyle}
+                      >
+                        <Navigation size={12} />
+                        {spouseInfo.parent.name} کو دیکھیں
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : selectedInfo.node.spouseName ? (
+                <div className="urdu-text" style={{ fontSize: 16, fontWeight: 600, color: '#831843', marginTop: 6 }}>
+                  {selectedInfo.node.spouseName}
+                </div>
+              ) : (
+                <div className="urdu-text" style={{ fontSize: 13, color: '#9d174d', marginTop: 6 }}>
+                  ابھی کوئی شادی درج نہیں ہے
+                </div>
+              )}
+            </div>
+
+            {/* Edit Spouse Button in Admin Mode */}
+            {isLoggedIn && (
+              <button
+                onClick={() => {
+                  setSpouseSelectId(selectedInfo.node.spouseId || '');
+                  setSpouseCustomName(selectedInfo.node.spouseName || '');
+                  setModal({
+                    type: 'spouse',
+                    nodeId: selectedInfo.node.id,
+                    nodeName: selectedInfo.node.name,
+                    currentSpouseId: selectedInfo.node.spouseId,
+                    currentSpouseName: selectedInfo.node.spouseName,
+                  });
+                }}
+                className="urdu-text"
+                style={{
+                  width: '100%',
+                  padding: '9px 12px',
+                  borderRadius: 9,
+                  border: 'none',
+                  backgroundColor: '#0f172a',
+                  color: '#fff',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
+              >
+                <Heart size={14} />
+                شادی شامل / تبدیل کریں
+              </button>
+            )}
+          </aside>
+        )}
       </div>
 
       {/* Modals */}
@@ -732,7 +1040,7 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
             style={{
               width: '100%',
-              maxWidth: 360,
+              maxWidth: 370,
               backgroundColor: '#fff',
               borderRadius: 14,
               padding: 20,
@@ -825,6 +1133,64 @@ export default function App() {
               </form>
             )}
 
+            {/* Spouse Link Modal */}
+            {modal.type === 'spouse' && (
+              <form onSubmit={handleSpouseSubmit}>
+                <div style={modalHeaderStyle}>
+                  <span className="urdu-text" style={{ fontWeight: 700, fontSize: 17 }}>
+                    شریکِ حیات منتخب کریں
+                  </span>
+                  <button type="button" onClick={() => setModal({ type: 'none' })} style={closeBtnStyle}>
+                    <X size={18} />
+                  </button>
+                </div>
+                <p className="urdu-text" style={{ fontSize: 14, color: '#475569', marginTop: 4, marginBottom: 12 }}>
+                  فرد: <strong>{modal.nodeName}</strong>
+                </p>
+
+                <label className="urdu-text" style={{ display: 'block', fontSize: 13, marginBottom: 6, color: '#334155' }}>
+                  خاندان کے ٹری میں سے منتخب کریں:
+                </label>
+                <select
+                  className="urdu-text"
+                  value={spouseSelectId}
+                  onChange={(e) => {
+                    setSpouseSelectId(e.target.value);
+                    if (e.target.value) setSpouseCustomName('');
+                  }}
+                  style={{ ...inputStyle, backgroundColor: '#fff', marginBottom: 12 }}
+                >
+                  <option value="">-- کوئی منتخب نہیں --</option>
+                  {allFlatMembers
+                    .filter((m) => m.id !== modal.nodeId)
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} {m.parentName ? `(${m.parentName})` : ''}
+                      </option>
+                    ))}
+                </select>
+
+                <label className="urdu-text" style={{ display: 'block', fontSize: 13, marginBottom: 6, color: '#334155' }}>
+                  یا خاندان سے باہر کا نام لکھیں:
+                </label>
+                <input
+                  type="text"
+                  className="urdu-text"
+                  placeholder="نام لکھیں (اختیاری)..."
+                  value={spouseCustomName}
+                  onChange={(e) => {
+                    setSpouseCustomName(e.target.value);
+                    if (e.target.value) setSpouseSelectId('');
+                  }}
+                  style={inputStyle}
+                />
+
+                <button type="submit" style={{ ...primaryBtnStyle, marginTop: 14, width: '100%' }}>
+                  محفوظ کریں
+                </button>
+              </form>
+            )}
+
             {/* Delete Confirm Modal */}
             {modal.type === 'delete' && (
               <div>
@@ -892,6 +1258,20 @@ const cardActionBtn: React.CSSProperties = {
   cursor: 'pointer',
   boxShadow: '0 2px 6px rgba(0,0,0,0.18)',
   padding: 0,
+};
+
+const jumpBtnStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  padding: '5px 10px',
+  borderRadius: 8,
+  border: '1px solid #cbd5e1',
+  backgroundColor: '#fff',
+  color: '#0f172a',
+  fontSize: 12,
+  fontWeight: 600,
+  cursor: 'pointer',
 };
 
 const modalHeaderStyle: React.CSSProperties = {

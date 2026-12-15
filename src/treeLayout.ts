@@ -99,6 +99,58 @@ export function countMembers(node: PersonNode): number {
   );
 }
 
+export function findNodeInfo(
+  root: PersonNode,
+  targetId: string,
+  parent: PersonNode | null = null,
+  ancestors: string[] = []
+): { node: PersonNode; parent: PersonNode | null; ancestors: string[] } | null {
+  if (root.id === targetId) {
+    return { node: root, parent, ancestors };
+  }
+  for (const child of root.children || []) {
+    const found = findNodeInfo(child, targetId, root, [...ancestors, root.id]);
+    if (found) return found;
+  }
+  return null;
+}
+
+export function flattenNodes(
+  root: PersonNode,
+  parentName?: string
+): Array<{ id: string; name: string; parentName?: string }> {
+  const list: Array<{ id: string; name: string; parentName?: string }> = [
+    { id: root.id, name: root.name, parentName },
+  ];
+  for (const child of root.children || []) {
+    list.push(...flattenNodes(child, root.name));
+  }
+  return list;
+}
+
+export function setSpouseLink(
+  root: PersonNode,
+  personId: string,
+  spouseId?: string,
+  spouseName?: string
+): PersonNode {
+  function mapTree(node: PersonNode): PersonNode {
+    let next = { ...node };
+    if (node.id === personId) {
+      next.spouseId = spouseId || undefined;
+      next.spouseName = spouseId ? undefined : spouseName?.trim() || undefined;
+    } else if (spouseId && node.id === spouseId) {
+      next.spouseId = personId;
+      next.spouseName = undefined;
+    } else if (node.spouseId === personId && node.id !== spouseId) {
+      next.spouseId = undefined;
+    }
+    next.children = (node.children || []).map(mapTree);
+    return next;
+  }
+  return mapTree(root);
+}
+
 export function addChildNode(
   root: PersonNode,
   parentId: string,
