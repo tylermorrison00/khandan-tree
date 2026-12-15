@@ -1,0 +1,824 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Lock,
+  LogOut,
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  ChevronDown,
+  ChevronRight,
+  X,
+  Check,
+} from 'lucide-react';
+import { PersonNode } from './types';
+import {
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  addChildNode,
+  countMembers,
+  deleteNode,
+  layoutTree,
+  renameNode,
+} from './treeLayout';
+
+type ModalState =
+  | { type: 'none' }
+  | { type: 'login' }
+  | { type: 'add'; parentId: string; parentName: string }
+  | { type: 'edit'; nodeId: string; currentName: string }
+  | { type: 'delete'; nodeId: string; nodeName: string };
+
+export default function App() {
+  const [tree, setTree] = useState<PersonNode | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
+
+  const [password, setPassword] = useState<string>('');
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+
+  const [modal, setModal] = useState<ModalState>({ type: 'none' });
+  const [inputVal, setInputVal] = useState('');
+  const [loginPass, setLoginPass] = useState('');
+  const [loginError, setLoginError] = useState('');
+
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
+
+  // Pan & Zoom state
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const isDragging = useRef(false);
+  const dragStart = useRef({ x: 0, y: 0 });
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  // Load tree on mount
+  useEffect(() => {
+    fetch('/api/tree')
+      .then((r) => r.json())
+      .then((data: PersonNode) => {
+        setTree(data);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, []);
+
+  const layout = useMemo(() => {
+    if (!tree) return null;
+    return layoutTree(tree, collapsedIds);
+  }, [tree, collapsedIds]);
+
+  const totalMembers = useMemo(() => (tree ? countMembers(tree) : 0), [tree]);
+
+  // Center tree on first load
+  const didInitialCenter = useRef(false);
+  useEffect(() => {
+    if (!layout || didInitialCenter.current || !containerRef.current) return;
+    didInitialCenter.current = true;
+    fitToScreen(layout.width, layout.height);
+  }, [layout]);
+
+  function fitToScreen(treeW: number, treeH: number) {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const pad = 48;
+    const scaleX = (rect.width - pad * 2) / treeW;
+    const scaleY = (rect.height - pad * 2) / treeH;
+    const nextZoom = Math.min(1.05, Math.max(0.35, Math.min(scaleX, scaleY)));
+    const nextX = (rect.width - treeW * nextZoom) / 2;
+    const nextY = Math.max(24, (rect.height - treeH * nextZoom) / 2);
+    setZoom(nextZoom);
+    setPan({ x: nextX, y: nextY });
+  }
+
+  async function saveTree(updated: PersonNode) {
+    setTree(updated);
+    setSaving(true);
+    setSaveStatus(null);
+    try {
+      const res = await fetch('/api/tree', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-password': password,
+        },
+        body: JSON.stringify(updated),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setSaveStatus(err.error || 'محفوظ کرنے میں مسئلہ');
+      } else {
+        setSaveStatus('محفوظ ہو گیا');
+        setTimeout(() => setSaveStatus(null), 2200);
+      }
+    } catch {
+      setSaveStatus('نیٹ ورک کا مسئلہ');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleLoginSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setLoginError('');
+    try {
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: loginPass }),
+      });
+      if (res.ok) {
+        setPassword(loginPass);
+        setIsLoggedIn(true);
+        setLoginPass('');
+        setModal({ type: 'none' });
+      } else {
+        setLoginError('غلط پاسورڈ، دوبارہ کوشش کریں');
+      }
+    } catch {
+      setLoginError('سرور سے رابطہ نہیں ہو سکا');
+    }
+  }
+
+  function handleLogout() {
+    setIsLoggedIn(false);
+    setPassword('');
+  }
+
+  function toggleCollapse(id: string) {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function handleAddSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tree || modal.type !== 'add' || !inputVal.trim()) return;
+    const updated = addChildNode(tree, modal.parentId, inputVal);
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(modal.parentId);
+      return next;
+    });
+    setModal({ type: 'none' });
+    setInputVal('');
+    saveTree(updated);
+  }
+
+  function handleEditSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tree || modal.type !== 'edit' || !inputVal.trim()) return;
+    const updated = renameNode(tree, modal.nodeId, inputVal);
+    setModal({ type: 'none' });
+    setInputVal('');
+    saveTree(updated);
+  }
+
+  function handleDeleteConfirm() {
+    if (!tree || modal.type !== 'delete') return;
+    const updated = deleteNode(tree, modal.nodeId);
+    setModal({ type: 'none' });
+    saveTree(updated);
+  }
+
+  // Pan handlers
+  function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if ((e.target as HTMLElement).closest('button, input, .person-card')) {
+      return;
+    }
+    isDragging.current = true;
+    dragStart.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
+  function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    if (!isDragging.current) return;
+    setPan({
+      x: e.clientX - dragStart.current.x,
+      y: e.clientY - dragStart.current.y,
+    });
+  }
+
+  function onPointerUp() {
+    isDragging.current = false;
+  }
+
+  function onWheel(e: React.WheelEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.08 : 0.92;
+    setZoom((z) => Math.min(2, Math.max(0.25, +(z * factor).toFixed(2))));
+  }
+
+  return (
+    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
+      {/* Top Bar */}
+      <header
+        style={{
+          height: 58,
+          backgroundColor: 'rgba(255,255,255,0.92)',
+          backdropFilter: 'blur(8px)',
+          borderBottom: '1px solid #e2e8f0',
+          padding: '0 16px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          zIndex: 20,
+          gap: 12,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 10,
+              background: 'linear-gradient(135deg, #059669, #0d9488)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#fff',
+              fontWeight: 700,
+              fontSize: 16,
+            }}
+          >
+            خ
+          </div>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className="urdu-text" style={{ fontSize: 19, fontWeight: 700, lineHeight: 1.2 }}>
+                خاندان ٹری
+              </span>
+              <span
+                style={{
+                  fontSize: 11,
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  backgroundColor: '#f1f5f9',
+                  color: '#475569',
+                  fontWeight: 600,
+                }}
+              >
+                {totalMembers} افراد
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Center/Right Controls */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {saving && (
+            <span className="urdu-text" style={{ fontSize: 12, color: '#64748b' }}>
+              محفوظ ہو رہا ہے...
+            </span>
+          )}
+          {!saving && saveStatus && (
+            <span
+              className="urdu-text"
+              style={{
+                fontSize: 12,
+                color: '#059669',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+              }}
+            >
+              <Check size={13} /> {saveStatus}
+            </span>
+          )}
+
+          {/* Zoom controls */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              backgroundColor: '#f1f5f9',
+              borderRadius: 8,
+              padding: 2,
+            }}
+          >
+            <button
+              onClick={() => setZoom((z) => Math.max(0.25, +(z - 0.12).toFixed(2)))}
+              title="Zoom Out"
+              style={iconBtnStyle}
+            >
+              <ZoomOut size={15} />
+            </button>
+            <span style={{ fontSize: 12, fontWeight: 600, color: '#334155', minWidth: 42, textAlign: 'center' }}>
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              onClick={() => setZoom((z) => Math.min(2, +(z + 0.12).toFixed(2)))}
+              title="Zoom In"
+              style={iconBtnStyle}
+            >
+              <ZoomIn size={15} />
+            </button>
+            {layout && (
+              <button
+                onClick={() => fitToScreen(layout.width, layout.height)}
+                title="Fit to Screen"
+                style={iconBtnStyle}
+              >
+                <Maximize2 size={14} />
+              </button>
+            )}
+          </div>
+
+          {/* Login / Logout */}
+          {!isLoggedIn ? (
+            <button
+              onClick={() => {
+                setLoginError('');
+                setLoginPass('');
+                setModal({ type: 'login' });
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '7px 14px',
+                borderRadius: 8,
+                border: 'none',
+                backgroundColor: '#0f172a',
+                color: '#fff',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <Lock size={14} />
+              Login
+            </button>
+          ) : (
+            <button
+              onClick={handleLogout}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '7px 12px',
+                borderRadius: 8,
+                border: '1px solid #cbd5e1',
+                backgroundColor: '#fff',
+                color: '#0f172a',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <LogOut size={14} />
+              Logout
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Canvas */}
+      <div
+        ref={containerRef}
+        className="canvas-dots"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onWheel={onWheel}
+        style={{
+          flex: 1,
+          position: 'relative',
+          overflow: 'hidden',
+          cursor: 'grab',
+          touchAction: 'none',
+        }}
+      >
+        {loading && (
+          <div
+            className="urdu-text"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 18,
+              color: '#64748b',
+            }}
+          >
+            لوڈ ہو رہا ہے...
+          </div>
+        )}
+
+        {layout && (
+          <div
+            style={{
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              transformOrigin: '0 0',
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: layout.width,
+              height: layout.height,
+            }}
+          >
+            {/* SVG Connectors */}
+            <svg
+              width={layout.width}
+              height={layout.height}
+              style={{ position: 'absolute', top: 0, left: 0, pointerEvents: 'none' }}
+            >
+              {layout.nodes.map((item) => {
+                if (item.parentX === undefined || item.parentY === undefined) return null;
+                const startX = item.parentX;
+                const startY = item.parentY;
+                const endX = item.x + NODE_WIDTH / 2;
+                const endY = item.y;
+                const midY = (startY + endY) / 2;
+                const d = `M ${startX} ${startY} C ${startX} ${midY}, ${endX} ${midY}, ${endX} ${endY}`;
+                return (
+                  <path
+                    key={`edge-${item.node.id}`}
+                    d={d}
+                    fill="none"
+                    stroke="#94a3b8"
+                    strokeWidth={2}
+                  />
+                );
+              })}
+            </svg>
+
+            {/* Person Cards */}
+            {layout.nodes.map((item) => {
+              const isRoot = item.node.id === tree?.id;
+              const childCount = item.node.children?.length || 0;
+
+              return (
+                <div
+                  key={item.node.id}
+                  className="person-card"
+                  style={{
+                    position: 'absolute',
+                    left: item.x,
+                    top: item.y,
+                    width: NODE_WIDTH,
+                    height: NODE_HEIGHT,
+                    backgroundColor: isRoot ? '#ecfdf5' : '#ffffff',
+                    border: isRoot ? '2px solid #059669' : '1.5px solid #cbd5e1',
+                    borderRadius: 12,
+                    boxShadow: '0 4px 14px rgba(15, 23, 42, 0.06)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '0 12px',
+                    userSelect: 'none',
+                  }}
+                >
+                  <span
+                    className="urdu-text"
+                    style={{
+                      fontSize: 17,
+                      fontWeight: isRoot ? 700 : 600,
+                      color: isRoot ? '#065f46' : '#0f172a',
+                      textAlign: 'center',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      width: '100%',
+                    }}
+                    title={item.node.name}
+                  >
+                    {item.node.name}
+                  </span>
+
+                  {/* Edit Mode Action Buttons */}
+                  {isLoggedIn && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        top: -13,
+                        right: 8,
+                        display: 'flex',
+                        gap: 4,
+                      }}
+                    >
+                      <button
+                        onClick={() => {
+                          setInputVal('');
+                          setModal({
+                            type: 'add',
+                            parentId: item.node.id,
+                            parentName: item.node.name,
+                          });
+                        }}
+                        title="اولاد شامل کریں"
+                        style={{
+                          ...cardActionBtn,
+                          backgroundColor: '#059669',
+                          color: '#fff',
+                        }}
+                      >
+                        <Plus size={13} />
+                      </button>
+                      <button
+                        onClick={() => {
+                          setInputVal(item.node.name);
+                          setModal({
+                            type: 'edit',
+                            nodeId: item.node.id,
+                            currentName: item.node.name,
+                          });
+                        }}
+                        title="نام تبدیل کریں"
+                        style={{
+                          ...cardActionBtn,
+                          backgroundColor: '#0284c7',
+                          color: '#fff',
+                        }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      {!isRoot && (
+                        <button
+                          onClick={() =>
+                            setModal({
+                              type: 'delete',
+                              nodeId: item.node.id,
+                              nodeName: item.node.name,
+                            })
+                          }
+                          title="حذف کریں"
+                          style={{
+                            ...cardActionBtn,
+                            backgroundColor: '#e11d48',
+                            color: '#fff',
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Collapse / Expand Pill */}
+                  {childCount > 0 && (
+                    <button
+                      onClick={() => toggleCollapse(item.node.id)}
+                      style={{
+                        position: 'absolute',
+                        bottom: -11,
+                        left: '50%',
+                        transform: 'translateX(-50%)',
+                        height: 20,
+                        padding: '0 7px',
+                        borderRadius: 999,
+                        border: '1px solid #cbd5e1',
+                        backgroundColor: '#fff',
+                        color: '#475569',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 2,
+                        cursor: 'pointer',
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
+                      }}
+                    >
+                      {item.collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                      {childCount}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Modals */}
+      {modal.type !== 'none' && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.45)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 50,
+            padding: 16,
+          }}
+          onClick={() => setModal({ type: 'none' })}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: 360,
+              backgroundColor: '#fff',
+              borderRadius: 14,
+              padding: 20,
+              boxShadow: '0 20px 40px rgba(15, 23, 42, 0.2)',
+            }}
+          >
+            {/* Login Modal */}
+            {modal.type === 'login' && (
+              <form onSubmit={handleLoginSubmit}>
+                <div style={modalHeaderStyle}>
+                  <span style={{ fontWeight: 700, fontSize: 16 }}>Admin Login</span>
+                  <button type="button" onClick={() => setModal({ type: 'none' })} style={closeBtnStyle}>
+                    <X size={18} />
+                  </button>
+                </div>
+                <p className="urdu-text" style={{ fontSize: 14, color: '#475569', marginTop: 4, marginBottom: 14 }}>
+                  ایڈٹ کرنے کے لیے پاسورڈ درج کریں
+                </p>
+                <input
+                  type="password"
+                  autoFocus
+                  placeholder="Password"
+                  value={loginPass}
+                  onChange={(e) => setLoginPass(e.target.value)}
+                  style={inputStyle}
+                />
+                {loginError && (
+                  <p className="urdu-text" style={{ color: '#e11d48', fontSize: 13, marginTop: 8, marginBottom: 0 }}>
+                    {loginError}
+                  </p>
+                )}
+                <button type="submit" style={{ ...primaryBtnStyle, marginTop: 14, width: '100%' }}>
+                  Login
+                </button>
+              </form>
+            )}
+
+            {/* Add Child Modal */}
+            {modal.type === 'add' && (
+              <form onSubmit={handleAddSubmit}>
+                <div style={modalHeaderStyle}>
+                  <span className="urdu-text" style={{ fontWeight: 700, fontSize: 17 }}>
+                    نیا فرد شامل کریں
+                  </span>
+                  <button type="button" onClick={() => setModal({ type: 'none' })} style={closeBtnStyle}>
+                    <X size={18} />
+                  </button>
+                </div>
+                <p className="urdu-text" style={{ fontSize: 14, color: '#475569', marginTop: 4, marginBottom: 12 }}>
+                  والد/والدہ: <strong>{modal.parentName}</strong>
+                </p>
+                <input
+                  type="text"
+                  autoFocus
+                  className="urdu-text"
+                  placeholder="اردو میں نام لکھیں..."
+                  value={inputVal}
+                  onChange={(e) => setInputVal(e.target.value)}
+                  style={inputStyle}
+                />
+                <button type="submit" style={{ ...primaryBtnStyle, marginTop: 14, width: '100%' }}>
+                  شامل کریں
+                </button>
+              </form>
+            )}
+
+            {/* Edit Name Modal */}
+            {modal.type === 'edit' && (
+              <form onSubmit={handleEditSubmit}>
+                <div style={modalHeaderStyle}>
+                  <span className="urdu-text" style={{ fontWeight: 700, fontSize: 17 }}>
+                    نام تبدیل کریں
+                  </span>
+                  <button type="button" onClick={() => setModal({ type: 'none' })} style={closeBtnStyle}>
+                    <X size={18} />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  autoFocus
+                  className="urdu-text"
+                  placeholder="اردو میں نام لکھیں..."
+                  value={inputVal}
+                  onChange={(e) => setInputVal(e.target.value)}
+                  style={{ ...inputStyle, marginTop: 12 }}
+                />
+                <button type="submit" style={{ ...primaryBtnStyle, marginTop: 14, width: '100%' }}>
+                  محفوظ کریں
+                </button>
+              </form>
+            )}
+
+            {/* Delete Confirm Modal */}
+            {modal.type === 'delete' && (
+              <div>
+                <div style={modalHeaderStyle}>
+                  <span className="urdu-text" style={{ fontWeight: 700, fontSize: 17, color: '#e11d48' }}>
+                    حذف کرنے کی تصدیق
+                  </span>
+                  <button type="button" onClick={() => setModal({ type: 'none' })} style={closeBtnStyle}>
+                    <X size={18} />
+                  </button>
+                </div>
+                <p className="urdu-text" style={{ fontSize: 15, color: '#334155', marginTop: 10 }}>
+                  کیا آپ واقعی <strong>{modal.nodeName}</strong> اور ان کے نیچے موجود تمام افراد کو حذف کرنا چاہتے ہیں؟
+                </p>
+                <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
+                  <button
+                    type="button"
+                    onClick={() => setModal({ type: 'none' })}
+                    style={{
+                      flex: 1,
+                      padding: '9px 12px',
+                      borderRadius: 8,
+                      border: '1px solid #cbd5e1',
+                      backgroundColor: '#fff',
+                      cursor: 'pointer',
+                      fontWeight: 600,
+                    }}
+                  >
+                    نہیں
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteConfirm}
+                    style={{
+                      flex: 1,
+                      padding: '9px 12px',
+                      borderRadius: 8,
+                      border: 'none',
+                      backgroundColor: '#e11d48',
+                      color: '#fff',
+                      cursor: 'pointer',
+                      fontWeight: 600,
+                    }}
+                  >
+                    ہاں، حذف کریں
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const iconBtnStyle: React.CSSProperties = {
+  border: 'none',
+  background: 'transparent',
+  padding: 6,
+  borderRadius: 6,
+  cursor: 'pointer',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  color: '#334155',
+};
+
+const cardActionBtn: React.CSSProperties = {
+  width: 24,
+  height: 24,
+  borderRadius: 999,
+  border: '2px solid #fff',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  boxShadow: '0 2px 6px rgba(0,0,0,0.18)',
+  padding: 0,
+};
+
+const modalHeaderStyle: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+};
+
+const closeBtnStyle: React.CSSProperties = {
+  border: 'none',
+  background: 'transparent',
+  cursor: 'pointer',
+  color: '#64748b',
+  padding: 4,
+};
+
+const inputStyle: React.CSSProperties = {
+  width: '100%',
+  padding: '10px 12px',
+  borderRadius: 8,
+  border: '1.5px solid #cbd5e1',
+  fontSize: 15,
+  outline: 'none',
+};
+
+const primaryBtnStyle: React.CSSProperties = {
+  padding: '10px 14px',
+  borderRadius: 8,
+  border: 'none',
+  backgroundColor: '#059669',
+  color: '#fff',
+  fontSize: 14,
+  fontWeight: 600,
+  cursor: 'pointer',
+};

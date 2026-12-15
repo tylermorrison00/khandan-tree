@@ -1,0 +1,140 @@
+import { PersonNode, PositionedNode } from './types';
+
+export const NODE_WIDTH = 176;
+export const NODE_HEIGHT = 64;
+const H_GAP = 32;
+const V_GAP = 76;
+
+function getSubtreeWidth(
+  node: PersonNode,
+  collapsedIds: Set<string>
+): number {
+  const isCollapsed = collapsedIds.has(node.id);
+  if (isCollapsed || !node.children || node.children.length === 0) {
+    return NODE_WIDTH;
+  }
+  const childrenWidths = node.children.map((c) =>
+    getSubtreeWidth(c, collapsedIds)
+  );
+  const total =
+    childrenWidths.reduce((sum, w) => sum + w, 0) +
+    H_GAP * (node.children.length - 1);
+  return Math.max(NODE_WIDTH, total);
+}
+
+export function layoutTree(
+  root: PersonNode,
+  collapsedIds: Set<string>
+): { nodes: PositionedNode[]; width: number; height: number } {
+  const nodes: PositionedNode[] = [];
+  let maxX = 0;
+  let maxY = 0;
+
+  function place(
+    node: PersonNode,
+    left: number,
+    top: number,
+    parentX?: number,
+    parentY?: number
+  ) {
+    const subtreeWidth = getSubtreeWidth(node, collapsedIds);
+    const x = left + subtreeWidth / 2 - NODE_WIDTH / 2;
+    const y = top;
+    const isCollapsed = collapsedIds.has(node.id);
+
+    nodes.push({
+      node,
+      x,
+      y,
+      parentX,
+      parentY,
+      collapsed: isCollapsed,
+    });
+
+    maxX = Math.max(maxX, x + NODE_WIDTH);
+    maxY = Math.max(maxY, y + NODE_HEIGHT);
+
+    if (!isCollapsed && node.children && node.children.length > 0) {
+      const childrenTotalWidth =
+        node.children.reduce(
+          (sum, c) => sum + getSubtreeWidth(c, collapsedIds),
+          0
+        ) +
+        H_GAP * (node.children.length - 1);
+
+      let cursorX = left + (subtreeWidth - childrenTotalWidth) / 2;
+      const childTop = top + NODE_HEIGHT + V_GAP;
+
+      for (const child of node.children) {
+        const cw = getSubtreeWidth(child, collapsedIds);
+        place(
+          child,
+          cursorX,
+          childTop,
+          x + NODE_WIDTH / 2,
+          y + NODE_HEIGHT
+        );
+        cursorX += cw + H_GAP;
+      }
+    }
+  }
+
+  place(root, 40, 40);
+  return { nodes, width: maxX + 40, height: maxY + 40 };
+}
+
+export function countMembers(node: PersonNode): number {
+  return (
+    1 +
+    (node.children || []).reduce((sum, child) => sum + countMembers(child), 0)
+  );
+}
+
+export function addChildNode(
+  root: PersonNode,
+  parentId: string,
+  name: string
+): PersonNode {
+  if (root.id === parentId) {
+    const newChild: PersonNode = {
+      id: `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: name.trim(),
+      children: [],
+    };
+    return {
+      ...root,
+      children: [...(root.children || []), newChild],
+    };
+  }
+  return {
+    ...root,
+    children: (root.children || []).map((c) =>
+      addChildNode(c, parentId, name)
+    ),
+  };
+}
+
+export function renameNode(
+  root: PersonNode,
+  targetId: string,
+  newName: string
+): PersonNode {
+  if (root.id === targetId) {
+    return { ...root, name: newName.trim() };
+  }
+  return {
+    ...root,
+    children: (root.children || []).map((c) =>
+      renameNode(c, targetId, newName)
+    ),
+  };
+}
+
+export function deleteNode(root: PersonNode, targetId: string): PersonNode {
+  return {
+    ...root,
+    children: (root.children || [])
+      .filter((c) => c.id !== targetId)
+      .map((c) => deleteNode(c, targetId)),
+  };
+}
