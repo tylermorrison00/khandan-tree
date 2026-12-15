@@ -42,8 +42,20 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
 
-  const [password, setPassword] = useState<string>('');
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [password, setPassword] = useState<string>(() => {
+    try {
+      return localStorage.getItem('khandan_admin_pw') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem('khandan_admin_pw'));
+    } catch {
+      return false;
+    }
+  });
 
   const [modal, setModal] = useState<ModalState>({ type: 'none' });
   const [inputVal, setInputVal] = useState('');
@@ -196,6 +208,11 @@ export default function App() {
       if (res.ok) {
         setPassword(loginPass);
         setIsLoggedIn(true);
+        try {
+          localStorage.setItem('khandan_admin_pw', loginPass);
+        } catch {
+          // ignore storage errors
+        }
         setLoginPass('');
         setModal({ type: 'none' });
       } else {
@@ -209,6 +226,11 @@ export default function App() {
   function handleLogout() {
     setIsLoggedIn(false);
     setPassword('');
+    try {
+      localStorage.removeItem('khandan_admin_pw');
+    } catch {
+      // ignore storage errors
+    }
   }
 
   function toggleCollapse(id: string) {
