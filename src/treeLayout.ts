@@ -1,17 +1,24 @@
 import { PersonNode, PositionedNode } from './types';
 
-export const NODE_WIDTH = 176;
 export const NODE_HEIGHT = 64;
+const MIN_NODE_WIDTH = 156;
+const MAX_NODE_WIDTH = 360;
 const H_GAP = 32;
 const V_GAP = 76;
+
+export function getNodeWidth(name: string): number {
+  const len = (name || '').trim().length;
+  return Math.max(MIN_NODE_WIDTH, Math.min(MAX_NODE_WIDTH, len * 12 + 48));
+}
 
 function getSubtreeWidth(
   node: PersonNode,
   collapsedIds: Set<string>
 ): number {
+  const ownWidth = getNodeWidth(node.name);
   const isCollapsed = collapsedIds.has(node.id);
   if (isCollapsed || !node.children || node.children.length === 0) {
-    return NODE_WIDTH;
+    return ownWidth;
   }
   const childrenWidths = node.children.map((c) =>
     getSubtreeWidth(c, collapsedIds)
@@ -19,7 +26,7 @@ function getSubtreeWidth(
   const total =
     childrenWidths.reduce((sum, w) => sum + w, 0) +
     H_GAP * (node.children.length - 1);
-  return Math.max(NODE_WIDTH, total);
+  return Math.max(ownWidth, total);
 }
 
 export function layoutTree(
@@ -37,8 +44,9 @@ export function layoutTree(
     parentX?: number,
     parentY?: number
   ) {
+    const ownWidth = getNodeWidth(node.name);
     const subtreeWidth = getSubtreeWidth(node, collapsedIds);
-    const x = left + subtreeWidth / 2 - NODE_WIDTH / 2;
+    const x = left + subtreeWidth / 2 - ownWidth / 2;
     const y = top;
     const isCollapsed = collapsedIds.has(node.id);
 
@@ -46,12 +54,13 @@ export function layoutTree(
       node,
       x,
       y,
+      width: ownWidth,
       parentX,
       parentY,
       collapsed: isCollapsed,
     });
 
-    maxX = Math.max(maxX, x + NODE_WIDTH);
+    maxX = Math.max(maxX, x + ownWidth);
     maxY = Math.max(maxY, y + NODE_HEIGHT);
 
     if (!isCollapsed && node.children && node.children.length > 0) {
@@ -71,7 +80,7 @@ export function layoutTree(
           child,
           cursorX,
           childTop,
-          x + NODE_WIDTH / 2,
+          x + ownWidth / 2,
           y + NODE_HEIGHT
         );
         cursorX += cw + H_GAP;

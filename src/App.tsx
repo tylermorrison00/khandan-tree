@@ -14,7 +14,6 @@ import {
 import { PersonNode } from './types';
 import {
   NODE_HEIGHT,
-  NODE_WIDTH,
   addChildNode,
   countMembers,
   deleteNode,
@@ -80,6 +79,45 @@ export default function App() {
   const totalMembers = useMemo(() => (tree ? countMembers(tree) : 0), [tree]);
   const allParentIds = useMemo(() => (tree ? collectParentIds(tree) : []), [tree]);
   const isAllExpanded = collapsedIds.size === 0;
+
+  function clampPan(
+    candidate: { x: number; y: number },
+    targetZoom: number,
+    treeW: number,
+    treeH: number
+  ) {
+    if (!containerRef.current) return candidate;
+    const rect = containerRef.current.getBoundingClientRect();
+    const scaledW = treeW * targetZoom;
+    const scaledH = treeH * targetZoom;
+    const pad = 24;
+
+    let x = candidate.x;
+    if (scaledW <= rect.width) {
+      x = (rect.width - scaledW) / 2;
+    } else {
+      const minX = rect.width - scaledW - pad;
+      const maxX = pad;
+      x = Math.min(maxX, Math.max(minX, x));
+    }
+
+    let y = candidate.y;
+    if (scaledH <= rect.height) {
+      y = Math.max(pad, (rect.height - scaledH) / 2);
+    } else {
+      const minY = rect.height - scaledH - pad;
+      const maxY = pad;
+      y = Math.min(maxY, Math.max(minY, y));
+    }
+
+    return { x, y };
+  }
+
+  // Re-clamp pan whenever layout or zoom changes
+  useEffect(() => {
+    if (!layout) return;
+    setPan((prev) => clampPan(prev, zoom, layout.width, layout.height));
+  }, [layout, zoom]);
 
   // Center tree on first load
   const didInitialCenter = useRef(false);
@@ -234,11 +272,12 @@ export default function App() {
     if (!activePointers.current.has(e.pointerId)) return;
     activePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    if (activePointers.current.size === 1 && !pinchStart.current) {
-      setPan({
+    if (activePointers.current.size === 1 && !pinchStart.current && layout) {
+      const next = {
         x: e.clientX - panStart.current.x,
         y: e.clientY - panStart.current.y,
-      });
+      };
+      setPan(clampPan(next, zoom, layout.width, layout.height));
     } else if (activePointers.current.size === 2 && pinchStart.current) {
       const pts = Array.from(activePointers.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -265,14 +304,19 @@ export default function App() {
 
   function onWheel(e: React.WheelEvent<HTMLDivElement>) {
     e.preventDefault();
+    if (!layout) return;
     if (e.ctrlKey) {
       const factor = e.deltaY < 0 ? 1.08 : 0.92;
       setZoom((z) => Math.min(2.2, Math.max(0.25, +(z * factor).toFixed(2))));
     } else {
-      setPan((p) => ({
-        x: p.x - e.deltaX,
-        y: p.y - e.deltaY,
-      }));
+      setPan((p) =>
+        clampPan(
+          { x: p.x - e.deltaX, y: p.y - e.deltaY },
+          zoom,
+          layout.width,
+          layout.height
+        )
+      );
     }
   }
 
@@ -476,7 +520,7 @@ export default function App() {
                 if (item.parentX === undefined || item.parentY === undefined) return null;
                 const startX = item.parentX;
                 const startY = item.parentY;
-                const endX = item.x + NODE_WIDTH / 2;
+                const endX = item.x + item.width / 2;
                 const endY = item.y;
                 const midY = (startY + endY) / 2;
                 const d = `M ${startX} ${startY} C ${startX} ${midY}, ${endX} ${midY}, ${endX} ${endY}`;
@@ -508,7 +552,7 @@ export default function App() {
                     position: 'absolute',
                     left: item.x,
                     top: item.y,
-                    width: NODE_WIDTH,
+                    width: item.width,
                     height: NODE_HEIGHT,
                     backgroundColor: isRoot ? '#ecfdf5' : '#ffffff',
                     border: isRoot ? '2px solid #059669' : '1.5px solid #cbd5e1',
@@ -530,8 +574,6 @@ export default function App() {
                       color: isRoot ? '#065f46' : '#0f172a',
                       textAlign: 'center',
                       whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
                       width: '100%',
                     }}
                     title={item.node.name}

@@ -8,6 +8,7 @@ export interface PositionedNode {
   node: PersonNode;
   x: number;
   y: number;
+  width: number;
   parentX?: number;
   parentY?: number;
   collapsed: boolean;
