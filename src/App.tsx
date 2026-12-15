@@ -5,13 +5,11 @@ import {
   Trash2,
   Lock,
   LogOut,
-  ZoomIn,
-  ZoomOut,
-  Maximize2,
   ChevronDown,
   ChevronRight,
   X,
   Check,
+  GitBranch,
 } from 'lucide-react';
 import { PersonNode } from './types';
 import {
@@ -30,6 +28,14 @@ type ModalState =
   | { type: 'add'; parentId: string; parentName: string }
   | { type: 'edit'; nodeId: string; currentName: string }
   | { type: 'delete'; nodeId: string; nodeName: string };
+
+function collectParentIds(node: PersonNode): string[] {
+  if (!node.children || node.children.length === 0) return [];
+  return [
+    node.id,
+    ...node.children.flatMap((c) => collectParentIds(c)),
+  ];
+}
 
 export default function App() {
   const [tree, setTree] = useState<PersonNode | null>(null);
@@ -50,8 +56,9 @@ export default function App() {
   // Pan & Zoom state
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const isDragging = useRef(false);
-  const dragStart = useRef({ x: 0, y: 0 });
+  const activePointers = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const panStart = useRef({ x: 0, y: 0 });
+  const pinchStart = useRef<{ dist: number; zoom: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Load tree on mount
@@ -71,6 +78,8 @@ export default function App() {
   }, [tree, collapsedIds]);
 
   const totalMembers = useMemo(() => (tree ? countMembers(tree) : 0), [tree]);
+  const allParentIds = useMemo(() => (tree ? collectParentIds(tree) : []), [tree]);
+  const isAllExpanded = collapsedIds.size === 0;
 
   // Center tree on first load
   const didInitialCenter = useRef(false);
@@ -83,7 +92,7 @@ export default function App() {
   function fitToScreen(treeW: number, treeH: number) {
     if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
-    const pad = 48;
+    const pad = 40;
     const scaleX = (rect.width - pad * 2) / treeW;
     const scaleY = (rect.height - pad * 2) / treeH;
     const nextZoom = Math.min(1.05, Math.max(0.35, Math.min(scaleX, scaleY)));
@@ -91,6 +100,23 @@ export default function App() {
     const nextY = Math.max(24, (rect.height - treeH * nextZoom) / 2);
     setZoom(nextZoom);
     setPan({ x: nextX, y: nextY });
+  }
+
+  function handleToggleAll() {
+    if (!tree) return;
+    if (isAllExpanded) {
+      // Collapse all parents -> only root node visible
+      const next = new Set(allParentIds);
+      setCollapsedIds(next);
+      const nextLayout = layoutTree(tree, next);
+      fitToScreen(nextLayout.width, nextLayout.height);
+    } else {
+      // Expand entire tree
+      const next = new Set<string>();
+      setCollapsedIds(next);
+      const nextLayout = layoutTree(tree, next);
+      fitToScreen(nextLayout.width, nextLayout.height);
+    }
   }
 
   async function saveTree(updated: PersonNode) {
@@ -186,32 +212,61 @@ export default function App() {
     saveTree(updated);
   }
 
-  // Pan handlers
+  // Pan & Pinch-Zoom handlers (supports mouse + mobile touch)
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if ((e.target as HTMLElement).closest('button, input, .person-card')) {
       return;
     }
-    isDragging.current = true;
-    dragStart.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+    activePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+
+    if (activePointers.current.size === 1) {
+      panStart.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+      pinchStart.current = null;
+    } else if (activePointers.current.size === 2) {
+      const pts = Array.from(activePointers.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStart.current = { dist, zoom };
+    }
   }
 
   function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
-    if (!isDragging.current) return;
-    setPan({
-      x: e.clientX - dragStart.current.x,
-      y: e.clientY - dragStart.current.y,
-    });
+    if (!activePointers.current.has(e.pointerId)) return;
+    activePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.current.size === 1 && !pinchStart.current) {
+      setPan({
+        x: e.clientX - panStart.current.x,
+        y: e.clientY - panStart.current.y,
+      });
+    } else if (activePointers.current.size === 2 && pinchStart.current) {
+      const pts = Array.from(activePointers.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (pinchStart.current.dist > 0) {
+        const nextZoom = Math.min(
+          2.2,
+          Math.max(0.25, +(pinchStart.current.zoom * (dist / pinchStart.current.dist)).toFixed(2))
+        );
+        setZoom(nextZoom);
+      }
+    }
   }
 
-  function onPointerUp() {
-    isDragging.current = false;
+  function onPointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    activePointers.current.delete(e.pointerId);
+    if (activePointers.current.size < 2) {
+      pinchStart.current = null;
+    }
+    if (activePointers.current.size === 1) {
+      const remaining = Array.from(activePointers.current.values())[0];
+      panStart.current = { x: remaining.x - pan.x, y: remaining.y - pan.y };
+    }
   }
 
   function onWheel(e: React.WheelEvent<HTMLDivElement>) {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.08 : 0.92;
-    setZoom((z) => Math.min(2, Math.max(0.25, +(z * factor).toFixed(2))));
+    setZoom((z) => Math.min(2.2, Math.max(0.25, +(z * factor).toFixed(2))));
   }
 
   return (
@@ -223,53 +278,46 @@ export default function App() {
           backgroundColor: 'rgba(255,255,255,0.92)',
           backdropFilter: 'blur(8px)',
           borderBottom: '1px solid #e2e8f0',
-          padding: '0 16px',
+          padding: '0 14px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           zIndex: 20,
-          gap: 12,
+          gap: 8,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <div
+            className="urdu-text"
             style={{
-              width: 34,
-              height: 34,
+              padding: '5px 14px',
               borderRadius: 10,
               background: 'linear-gradient(135deg, #059669, #0d9488)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
               color: '#fff',
               fontWeight: 700,
-              fontSize: 16,
+              fontSize: 17,
+              lineHeight: 1.35,
+              boxShadow: '0 2px 8px rgba(5, 150, 105, 0.25)',
             }}
           >
-            خ
+            خاندان ٹری
           </div>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span className="urdu-text" style={{ fontSize: 19, fontWeight: 700, lineHeight: 1.2 }}>
-                خاندان ٹری
-              </span>
-              <span
-                style={{
-                  fontSize: 11,
-                  padding: '2px 8px',
-                  borderRadius: 999,
-                  backgroundColor: '#f1f5f9',
-                  color: '#475569',
-                  fontWeight: 600,
-                }}
-              >
-                {totalMembers} افراد
-              </span>
-            </div>
-          </div>
+          <span
+            style={{
+              fontSize: 11,
+              padding: '2px 8px',
+              borderRadius: 999,
+              backgroundColor: '#f1f5f9',
+              color: '#475569',
+              fontWeight: 600,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {totalMembers} افراد
+          </span>
         </div>
 
-        {/* Center/Right Controls */}
+        {/* Right Controls */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {saving && (
             <span className="urdu-text" style={{ fontSize: 12, color: '#64748b' }}>
@@ -291,43 +339,30 @@ export default function App() {
             </span>
           )}
 
-          {/* Zoom controls */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              backgroundColor: '#f1f5f9',
-              borderRadius: 8,
-              padding: 2,
-            }}
-          >
+          {/* Expand All / Collapse to Main Toggle */}
+          {tree && (
             <button
-              onClick={() => setZoom((z) => Math.max(0.25, +(z - 0.12).toFixed(2)))}
-              title="Zoom Out"
-              style={iconBtnStyle}
+              onClick={handleToggleAll}
+              className="urdu-text"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '6px 11px',
+                borderRadius: 8,
+                border: '1px solid #cbd5e1',
+                backgroundColor: isAllExpanded ? '#f8fafc' : '#ecfdf5',
+                color: isAllExpanded ? '#334155' : '#065f46',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
             >
-              <ZoomOut size={15} />
+              <GitBranch size={14} />
+              {isAllExpanded ? 'صرف پہلا' : 'سب دکھائیں'}
             </button>
-            <span style={{ fontSize: 12, fontWeight: 600, color: '#334155', minWidth: 42, textAlign: 'center' }}>
-              {Math.round(zoom * 100)}%
-            </span>
-            <button
-              onClick={() => setZoom((z) => Math.min(2, +(z + 0.12).toFixed(2)))}
-              title="Zoom In"
-              style={iconBtnStyle}
-            >
-              <ZoomIn size={15} />
-            </button>
-            {layout && (
-              <button
-                onClick={() => fitToScreen(layout.width, layout.height)}
-                title="Fit to Screen"
-                style={iconBtnStyle}
-              >
-                <Maximize2 size={14} />
-              </button>
-            )}
-          </div>
+          )}
 
           {/* Login / Logout */}
           {!isLoggedIn ? (
@@ -341,7 +376,7 @@ export default function App() {
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
-                padding: '7px 14px',
+                padding: '7px 13px',
                 borderRadius: 8,
                 border: 'none',
                 backgroundColor: '#0f172a',
@@ -385,6 +420,7 @@ export default function App() {
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
         onWheel={onWheel}
         style={{
           flex: 1,
@@ -458,6 +494,9 @@ export default function App() {
                 <div
                   key={item.node.id}
                   className="person-card"
+                  onClick={() => {
+                    if (childCount > 0) toggleCollapse(item.node.id);
+                  }}
                   style={{
                     position: 'absolute',
                     left: item.x,
@@ -473,6 +512,7 @@ export default function App() {
                     justifyContent: 'center',
                     padding: '0 12px',
                     userSelect: 'none',
+                    cursor: childCount > 0 ? 'pointer' : 'default',
                   }}
                 >
                   <span
@@ -495,6 +535,7 @@ export default function App() {
                   {/* Edit Mode Action Buttons */}
                   {isLoggedIn && (
                     <div
+                      onClick={(e) => e.stopPropagation()}
                       style={{
                         position: 'absolute',
                         top: -13,
@@ -564,7 +605,10 @@ export default function App() {
                   {/* Collapse / Expand Pill */}
                   {childCount > 0 && (
                     <button
-                      onClick={() => toggleCollapse(item.node.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleCollapse(item.node.id);
+                      }}
                       style={{
                         position: 'absolute',
                         bottom: -11,
@@ -763,18 +807,6 @@ export default function App() {
     </div>
   );
 }
-
-const iconBtnStyle: React.CSSProperties = {
-  border: 'none',
-  background: 'transparent',
-  padding: 6,
-  borderRadius: 6,
-  cursor: 'pointer',
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  color: '#334155',
-};
 
 const cardActionBtn: React.CSSProperties = {
   width: 24,
