@@ -265,8 +265,15 @@ export default function App() {
 
   function onWheel(e: React.WheelEvent<HTMLDivElement>) {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.08 : 0.92;
-    setZoom((z) => Math.min(2.2, Math.max(0.25, +(z * factor).toFixed(2))));
+    if (e.ctrlKey) {
+      const factor = e.deltaY < 0 ? 1.08 : 0.92;
+      setZoom((z) => Math.min(2.2, Math.max(0.25, +(z * factor).toFixed(2))));
+    } else {
+      setPan((p) => ({
+        x: p.x - e.deltaX,
+        y: p.y - e.deltaY,
+      }));
+    }
   }
 
   return (
