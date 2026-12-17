@@ -1,11 +1,5 @@
 {
   "id": "root",
   "name": "حاجی محمد اکرم",
-  "children": [
-    {
-      "id": "n-2",
-      "name": "محمد اکبر",
-      "children": []
-    }
-  ]
+  "children": []
 }
