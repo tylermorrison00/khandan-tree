@@ -10,14 +10,7 @@
     {
       "id": "n-2",
       "name": "محمد اکبر",
-      "children": [
-        {
-          "id": "n-2-2",
-          "name": "زینب اکبر",
-          "spouseId": "n-1-1",
-          "children": []
-        }
-      ]
+      "children": []
     },
     {
       "id": "n-3",
