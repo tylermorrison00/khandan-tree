@@ -10,13 +10,7 @@
           "id": "n-1-1",
           "name": "علی حسن",
           "spouseId": "n-2-2",
-          "children": [
-            {
-              "id": "n-1-1-1",
-              "name": "احمد علی",
-              "children": []
-            }
-          ]
+          "children": []
         },
         {
           "id": "n-1-2",
